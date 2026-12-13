@@ -53,12 +53,10 @@ export default async function handler(req, res) {
     const INACTIVITY_TIMEOUT_MS = 2.5 * 60 * 1000; // 2.5 min threshold
 
     if (action === 'check_and_claim') {
-      // Fresh login from Login page always claims the active session.
-      // If another device/tab was open, its heartbeat will detect the new session_id and logout automatically.
+      // Multi-device login allowed: only update last_seen_at without invalidating other devices
       await supabaseAuthClient
         .from('profiles')
         .update({
-          session_id: clientSessionId,
           last_seen_at: now.toISOString()
         })
         .eq('id', user.id);
@@ -67,19 +65,10 @@ export default async function handler(req, res) {
     }
 
     if (action === 'heartbeat') {
-      // Verify current client session matches DB session_id
-      if (profile.session_id && profile.session_id !== clientSessionId) {
-        return res.status(401).json({
-          valid: false,
-          error: 'Sesi Anda telah digantikan oleh sesi login baru di perangkat lain.'
-        });
-      }
-
-      // Update heartbeat timestamp
+      // Multi-device login allowed: JWT validity is already verified above; just refresh last_seen_at
       await supabaseAuthClient
         .from('profiles')
         .update({
-          session_id: clientSessionId,
           last_seen_at: now.toISOString()
         })
         .eq('id', user.id);

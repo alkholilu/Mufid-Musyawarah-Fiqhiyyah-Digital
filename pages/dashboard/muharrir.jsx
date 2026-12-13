@@ -181,7 +181,7 @@ export default function MuharrirDashboard() {
           const err = await res.json().catch(() => ({}));
           console.warn('Heartbeat check failed:', err.error);
           if (res.status === 401 || res.status === 409) {
-            alert('Sesi Anda telah diakhiri atau akun di-login dari perangkat lain.');
+            alert('Sesi Anda telah berakhir. Silakan login kembali.');
             clearClientSessionId();
             await supabase.auth.signOut();
             window.location.href = '/Login';
