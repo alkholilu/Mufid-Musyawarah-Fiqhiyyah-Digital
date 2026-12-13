@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import Head from 'next/head';
 import { supabase } from '../../src/config/supabaseClient';
+import { getClientSessionId, clearClientSessionId, getDashboardPathForRole } from '../../src/utils/clientSession';
 import Sidebar from '../../components/Sidebar';
 import DashboardView from '../../components/DashboardView';
 import ManajemenSoal from '../../components/ManajemenSoal';
@@ -83,8 +84,9 @@ export default function AdminDashboard() {
         if (!res.ok) throw new Error('Profile fetch failed');
         const profileData = await res.json();
 
-        if (profileData.roles?.nama_role !== 'Admin') {
-          window.location.href = '/Login';
+        const roleName = profileData.roles?.nama_role;
+        if (roleName !== 'Admin') {
+          window.location.href = getDashboardPathForRole(roleName);
           return;
         }
 
@@ -114,13 +116,16 @@ export default function AdminDashboard() {
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, currentSession) => {
       if (!isMounted) return;
 
-      if (!currentSession) {
+      if (event === 'SIGNED_OUT' || (!currentSession && event !== 'INITIAL_SESSION')) {
+        clearClientSessionId();
         setLoading(false);
         window.location.href = '/Login';
         return;
       }
 
-      setSession(currentSession);
+      if (currentSession && (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN')) {
+        setSession(currentSession);
+      }
     });
 
     return () => {
@@ -143,7 +148,7 @@ export default function AdminDashboard() {
           },
           body: JSON.stringify({
             action: 'heartbeat',
-            session_id: session.access_token,
+            session_id: getClientSessionId(session.access_token),
           }),
         });
 
@@ -152,6 +157,7 @@ export default function AdminDashboard() {
           console.warn('Heartbeat check failed:', err.error);
           if (res.status === 401 || res.status === 409) {
             alert('Sesi Anda telah diakhiri atau akun di-login dari perangkat lain.');
+            clearClientSessionId();
             await supabase.auth.signOut();
             window.location.href = '/Login';
           }
@@ -389,10 +395,11 @@ export default function AdminDashboard() {
         },
         body: JSON.stringify({
           action: 'release',
-          session_id: session.access_token,
+          session_id: getClientSessionId(session.access_token),
         }),
       }).catch(() => {});
     }
+    clearClientSessionId();
     await supabase.auth.signOut();
     window.location.href = '/Login';
   };

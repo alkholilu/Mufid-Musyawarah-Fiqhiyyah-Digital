@@ -13,7 +13,7 @@ export function createClientSessionId() {
 
   if (typeof window !== 'undefined') {
     try {
-      window.localStorage.setItem(CLIENT_SESSION_KEY, id);
+      window.sessionStorage.setItem(CLIENT_SESSION_KEY, id);
     } catch {
       // Ignore storage quota / private mode errors
     }
@@ -24,7 +24,7 @@ export function createClientSessionId() {
 export function getClientSessionId(fallbackToken = '') {
   if (typeof window !== 'undefined') {
     try {
-      const existing = window.localStorage.getItem(CLIENT_SESSION_KEY);
+      const existing = window.sessionStorage.getItem(CLIENT_SESSION_KEY);
       if (existing) return existing;
     } catch {
       // Ignore storage errors
@@ -36,7 +36,7 @@ export function getClientSessionId(fallbackToken = '') {
 export function clearClientSessionId() {
   if (typeof window !== 'undefined') {
     try {
-      window.localStorage.removeItem(CLIENT_SESSION_KEY);
+      window.sessionStorage.removeItem(CLIENT_SESSION_KEY);
     } catch {
       // Ignore storage errors
     }
