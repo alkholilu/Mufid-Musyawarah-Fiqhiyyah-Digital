@@ -19,6 +19,13 @@ export default async function handler(req, res) {
   const token = authHeader.split(' ')[1];
   const { action, session_id: clientSessionId } = req.body || {};
 
+  if (!action) {
+    return res.status(400).json({ error: 'Action tidak valid' });
+  }
+  if (action !== 'release' && !clientSessionId) {
+    return res.status(400).json({ error: 'session_id wajib disertakan.' });
+  }
+
   try {
     // 1. Verify caller user with Supabase Auth
     const supabaseAuthClient = createClient(supabaseUrl, supabaseAnonKey, {

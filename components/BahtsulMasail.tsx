@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { 
   BookOpen, 
   Send, 
@@ -38,6 +38,7 @@ interface BahtsulMasailProps {
   activeGroup: string;
   userRole?: "Admin" | "Mubahhisin" | "Muharrir" | "Mushohih";
   userGroup?: string;
+  userId?: string;
   forcedSubTab?: "mubahhisin" | "citations" | "mushohih-natijah" | "muharrir-natijah" | "ketuk" | "monitoring" | "kirim-jawaban";
 }
 
@@ -57,6 +58,7 @@ export default function BahtsulMasail({
   activeGroup,
   userRole,
   userGroup,
+  userId,
   forcedSubTab
 }: BahtsulMasailProps) {
   // Sesi Peran: "Mubahhisin" | "Muharrir" | "Mushohih" | "Public"
@@ -73,11 +75,37 @@ export default function BahtsulMasail({
     return "Mubahhisin";
   });
   
-  // Currently selected question ID for discussion
-  const [selectedQId, setSelectedQId] = useState<string | number>(questions[0]?.id || "");
+  // Currently selected question ID for discussion (restored per user/role)
+  const [selectedQId, setSelectedQId] = useState<string | number>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const saved = window.localStorage.getItem(`mufid_selected_q_${userId || "anon"}_${userRole || "default"}`);
+        if (saved) {
+          const parsed = /^\d+$/.test(saved) ? parseInt(saved, 10) : saved;
+          if (questions.some(q => String(q.id) === String(parsed))) {
+            return parsed;
+          }
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    return questions[0]?.id || "";
+  });
+
+  // Persist selectedQId
+  useEffect(() => {
+    if (typeof window !== "undefined" && selectedQId !== "") {
+      try {
+        window.localStorage.setItem(`mufid_selected_q_${userId || "anon"}_${userRole || "default"}`, String(selectedQId));
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }, [selectedQId, userId, userRole]);
   
   // Find current question object
-  const currentQ = questions.find(q => q.id === selectedQId);
+  const currentQ = questions.find(q => String(q.id) === String(selectedQId));
 
   // Mubahhisin state variables
   const [mubahhisGroup, setMubahhisGroup] = useState<string>(() => {
@@ -193,50 +221,137 @@ export default function BahtsulMasail({
     }
   }, [questions, selectedQId]);
 
-  // Sync state whenever selected question changes
-  useEffect(() => {
-    if (currentQ) {
-      setNatijahText(currentQ.finalFatwa || "");
-      
-      // Load current group response text and citation if exists
-      const userGroupResp = currentQ.responses?.find(r => r.groupName === mubahhisGroup);
-      if (userGroupResp) {
-        // Skip placeholders
-        const isPlaceholder = userGroupResp.text?.startsWith("Draf jawaban hukum sedang dirumuskan") || 
-                              userGroupResp.text?.startsWith("Keputusan hukum awal yang disusun oleh Tim Perumus");
+  // Draft persistence keys
+  const draftScopeKey = `mufid_draft_v1_${userId || "anon"}_${userRole || activeRole}_${selectedQId}_${mubahhisGroup}`;
+  const natijahScopeKey = `mufid_natijah_v1_${userId || "anon"}_${userRole || activeRole}_${selectedQId}`;
+  const lastLoadedScopeRef = useRef<string>("");
+  const lastLoadedNatijahScopeRef = useRef<string>("");
 
-        if (!isPlaceholder) {
-          setResponseText(userGroupResp.text || "");
-          const cit = userGroupResp.citations?.[0];
-          if (cit) {
-            setKitabName(cit.namaKitab || "");
-            setJuzKe(cit.juzKe || "");
-            setHalamanBerapa(cit.halamanBerapa || "");
-            setKaranganSiapa(cit.karanganSiapa || "");
-            setStatusHukum((cit.statusHukum as "Boleh" | "Tidak Boleh") || "Boleh");
-            setArabicText(cit.arabicText || "");
-            setTranslation(cit.translation || "");
-          } else {
-            setKitabName("");
-            setJuzKe("");
-            setHalamanBerapa("");
-            setKaranganSiapa("");
-            setStatusHukum("Boleh");
-            setArabicText("");
-            setTranslation("");
+  const saveFormDraftToStorage = (overrides: Partial<{
+    responseText: string;
+    kitabName: string;
+    juzKe: string;
+    halamanBerapa: string;
+    karanganSiapa: string;
+    statusHukum: string;
+    arabicText: string;
+    translation: string;
+  }> = {}) => {
+    if (typeof window === "undefined" || !selectedQId) return;
+    try {
+      const payload = {
+        responseText: overrides.responseText !== undefined ? overrides.responseText : responseText,
+        kitabName: overrides.kitabName !== undefined ? overrides.kitabName : kitabName,
+        juzKe: overrides.juzKe !== undefined ? overrides.juzKe : juzKe,
+        halamanBerapa: overrides.halamanBerapa !== undefined ? overrides.halamanBerapa : halamanBerapa,
+        karanganSiapa: overrides.karanganSiapa !== undefined ? overrides.karanganSiapa : karanganSiapa,
+        statusHukum: overrides.statusHukum !== undefined ? overrides.statusHukum : statusHukum,
+        arabicText: overrides.arabicText !== undefined ? overrides.arabicText : arabicText,
+        translation: overrides.translation !== undefined ? overrides.translation : translation,
+        dirty: true,
+        updatedAt: Date.now()
+      };
+      window.localStorage.setItem(draftScopeKey, JSON.stringify(payload));
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const clearFormDraftFromStorage = () => {
+    if (typeof window === "undefined" || !selectedQId) return;
+    try {
+      window.localStorage.removeItem(draftScopeKey);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const saveNatijahDraftToStorage = (nextNatijah: string, nextNote: string) => {
+    if (typeof window === "undefined" || !selectedQId) return;
+    try {
+      window.localStorage.setItem(
+        natijahScopeKey,
+        JSON.stringify({ natijahText: nextNatijah, mushohihNote: nextNote, dirty: true, updatedAt: Date.now() })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const clearNatijahDraftFromStorage = () => {
+    if (typeof window === "undefined" || !selectedQId) return;
+    try {
+      window.localStorage.removeItem(natijahScopeKey);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  // Sync state when selected question or group changes (without overwriting dirty drafts)
+  useEffect(() => {
+    if (!currentQ) return;
+
+    const scopeChanged = lastLoadedScopeRef.current !== draftScopeKey;
+    const natijahScopeChanged = lastLoadedNatijahScopeRef.current !== natijahScopeKey;
+
+    // 1. Restore or initialize Natijah & Mushohih Note
+    if (natijahScopeChanged) {
+      lastLoadedNatijahScopeRef.current = natijahScopeKey;
+      let restoredNatijah = false;
+      if (typeof window !== "undefined") {
+        try {
+          const raw = window.localStorage.getItem(natijahScopeKey);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed.dirty) {
+              setNatijahText(parsed.natijahText ?? (currentQ.finalFatwa || ""));
+              setMushohihNote(parsed.mushohihNote ?? "");
+              restoredNatijah = true;
+            }
           }
-        } else {
-          setResponseText("");
-          setKitabName("");
-          setJuzKe("");
-          setHalamanBerapa("");
-          setKaranganSiapa("");
-          setStatusHukum("Boleh");
-          setArabicText("");
-          setTranslation("");
+        } catch {
+          // Ignore storage errors
         }
-      } else {
-        setResponseText("");
+      }
+      if (!restoredNatijah) {
+        setNatijahText(currentQ.finalFatwa || "");
+        setMushohihNote("");
+      }
+    }
+
+    // 2. Restore or initialize Group Response & Citation Add Form
+    if (scopeChanged) {
+      lastLoadedScopeRef.current = draftScopeKey;
+      let restoredDraft = false;
+      if (typeof window !== "undefined") {
+        try {
+          const raw = window.localStorage.getItem(draftScopeKey);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed.dirty) {
+              setResponseText(parsed.responseText || "");
+              setKitabName(parsed.kitabName || "");
+              setJuzKe(parsed.juzKe || "");
+              setHalamanBerapa(parsed.halamanBerapa || "");
+              setKaranganSiapa(parsed.karanganSiapa || "");
+              setStatusHukum(parsed.statusHukum || "Boleh");
+              setArabicText(parsed.arabicText || "");
+              setTranslation(parsed.translation || "");
+              restoredDraft = true;
+            }
+          }
+        } catch {
+          // Ignore storage errors
+        }
+      }
+
+      if (!restoredDraft) {
+        const userGroupResp = currentQ.responses?.find(r => r.groupName === mubahhisGroup);
+        const isPlaceholder =
+          userGroupResp?.text?.startsWith("Draf jawaban hukum sedang dirumuskan") ||
+          userGroupResp?.text?.startsWith("Keputusan hukum awal yang disusun oleh Tim Perumus");
+
+        setResponseText(userGroupResp && !isPlaceholder ? (userGroupResp.text || "") : "");
         setKitabName("");
         setJuzKe("");
         setHalamanBerapa("");
@@ -246,14 +361,13 @@ export default function BahtsulMasail({
         setTranslation("");
       }
     }
-  }, [selectedQId, mubahhisGroup, currentQ]);
+  }, [selectedQId, mubahhisGroup, currentQ, draftScopeKey, natijahScopeKey]);
 
-  useEffect(() => {
-    if (!currentQ) return;
-
-    let updated = false;
+  // Compute display question with placeholder groups in-memory (avoids infinite setQuestions loop)
+  const displayCurrentQ = useMemo<Question | undefined>(() => {
+    if (!currentQ) return undefined;
     const existingResponses = currentQ.responses || [];
-    const newResponses = [...existingResponses];
+    const mergedResponses = [...existingResponses];
 
     const allExpected = [
       ...DEFAULT_GROUPS,
@@ -263,23 +377,13 @@ export default function BahtsulMasail({
     allExpected.forEach(g => {
       const found = existingResponses.find(r => r.groupName === g.name);
       if (!found) {
-        updated = true;
-        newResponses.push({
+        mergedResponses.push({
           groupId: g.id,
           groupName: g.name,
-          text: g.name === "Kelompok 3" && currentQ.id === "q-1" 
-            ? "Karya seni AI pada dasarnya diperbolehkan selama tidak mengandung unsur maksiat atau pemalsuan. Mengenai hak kepemilikannya, hukum Fiqh mengakui 'Haql Ibtikar' (hak cipta inovasi) bagi pembuat prompt yang mengarahkan algoritma secara spesifik dan terstruktur."
-            : g.name === "Tim Perumus"
+          text: g.name === "Tim Perumus"
             ? "Keputusan hukum awal yang disusun oleh Tim Perumus (Muharrir) berdasarkan intisari dalil rujukan utama delegasi..."
             : `Draf jawaban hukum sedang dirumuskan oleh delegasi ${g.name}. Meneliti keabsahan kitab rujukan kontemporer...`,
-          citations: g.name === "Kelompok 3" && currentQ.id === "q-1" ? [
-            {
-              id: "cit-sub-1",
-              kitab: "Nihayatul Muhtaj, Juz 4",
-              arabicText: "الْأَصْلُ فِي الْأَشْيَاءِ النَّافِعَةِ الْإِبَاحَةُ حَتَّى يَدُلَّ الدَّلِيلُ عَلَى التَّحْرِيمِ.",
-              translation: "Hukum asal segala sesuatu yang bermanfaat adalah boleh (mubah) hingga terdapat dalil yang menunjukkan keharamannya."
-            }
-          ] : [],
+          citations: [],
           status: "Draft",
           isReferensiUtama: false,
           evaluationNote: ""
@@ -287,15 +391,8 @@ export default function BahtsulMasail({
       }
     });
 
-    if (updated) {
-      setQuestions(prev => prev.map(q => {
-        if (q.id === selectedQId) {
-          return { ...q, responses: newResponses };
-        }
-        return q;
-      }));
-    }
-  }, [selectedQId, currentQ, setQuestions]);
+    return { ...currentQ, responses: mergedResponses };
+  }, [currentQ]);
 
   if (!currentQ) {
     return (
@@ -371,7 +468,7 @@ export default function BahtsulMasail({
       return q;
     }));
 
-    // Reset form states
+    // Reset form states and clear local draft
     setKitabName("");
     setJuzKe("");
     setHalamanBerapa("");
@@ -380,6 +477,7 @@ export default function BahtsulMasail({
     setArabicText("");
     setTranslation("");
     setMubahhisEditingCitId(null);
+    clearFormDraftFromStorage();
 
     const operatorName = activeRole === "Muharrir" ? "Muharrir (Tim Perumus)" : `${mubahhisGroup} (Mubahhisin)`;
 
@@ -502,6 +600,15 @@ export default function BahtsulMasail({
         type: "success"
       });
       setTimeout(() => setNotification(null), 4500);
+      saveFormDraftToStorage({
+        kitabName: "",
+        juzKe: "",
+        halamanBerapa: "",
+        karanganSiapa: "",
+        statusHukum: "Boleh",
+        arabicText: "",
+        translation: ""
+      });
       return;
     }
 
@@ -565,6 +672,15 @@ export default function BahtsulMasail({
     setStatusHukum("Boleh");
     setArabicText("");
     setTranslation("");
+    saveFormDraftToStorage({
+      kitabName: "",
+      juzKe: "",
+      halamanBerapa: "",
+      karanganSiapa: "",
+      statusHukum: "Boleh",
+      arabicText: "",
+      translation: ""
+    });
   };
 
   const handleRemoveMubahhisCitation = (citId: string) => {
@@ -698,6 +814,7 @@ export default function BahtsulMasail({
       message: "Sukses! Draf Kesimpulan Global (Natijah) berhasil disetor ke Dewan Mushohih.",
       type: "success"
     });
+    clearNatijahDraftFromStorage();
     setTimeout(() => {
       setNotification(null);
     }, 4500);
@@ -867,6 +984,32 @@ export default function BahtsulMasail({
       "Mushohih (Dewan Penyelia)",
       "DELETE",
       `Menghapus rujukan kitab kuning dari jawaban kelompok.`
+    );
+  };
+
+  const handleMushohihToggleExcludeCitation = (groupId: string, citId: string) => {
+    setQuestions(prev => prev.map(q => {
+      if (q.id === selectedQId) {
+        const updated = (q.responses || []).map(r => {
+          if (String(r.groupId) === String(groupId)) {
+            return {
+              ...r,
+              citations: (r.citations || []).map(c =>
+                c.id === citId ? { ...c, excludedFromPdf: !c.excludedFromPdf } : c
+              )
+            };
+          }
+          return r;
+        });
+        return { ...q, responses: updated };
+      }
+      return q;
+    }));
+
+    addAuditLog(
+      "Mushohih (Dewan Penyelia)",
+      "UPDATE",
+      `Mengubah visibilitas rujukan kitab kuning pada cetakan A4.`
     );
   };
 
@@ -1087,6 +1230,7 @@ export default function BahtsulMasail({
       "STATUS",
       `[KETUK PALU] Mengesahkan keputusan hukum fatwa akhir untuk Masalah: '${currentQ.title}'.`
     );
+    clearNatijahDraftFromStorage();
 
     // Do not automatically open the PDF preview modal
     setTimeout(() => {
@@ -1406,21 +1550,45 @@ export default function BahtsulMasail({
               mubahhisStatus={mubahhisStatus}
               isMubahhisLocked={isMubahhisLocked}
               responseText={responseText}
-              setResponseText={setResponseText}
+              setResponseText={(val) => {
+                setResponseText(val);
+                saveFormDraftToStorage({ responseText: val });
+              }}
               kitabName={kitabName}
-              setKitabName={setKitabName}
+              setKitabName={(val) => {
+                setKitabName(val);
+                saveFormDraftToStorage({ kitabName: val });
+              }}
               juzKe={juzKe}
-              setJuzKe={setJuzKe}
+              setJuzKe={(val) => {
+                setJuzKe(val);
+                saveFormDraftToStorage({ juzKe: val });
+              }}
               halamanBerapa={halamanBerapa}
-              setHalamanBerapa={setHalamanBerapa}
+              setHalamanBerapa={(val) => {
+                setHalamanBerapa(val);
+                saveFormDraftToStorage({ halamanBerapa: val });
+              }}
               karanganSiapa={karanganSiapa}
-              setKaranganSiapa={setKaranganSiapa}
+              setKaranganSiapa={(val) => {
+                setKaranganSiapa(val);
+                saveFormDraftToStorage({ karanganSiapa: val });
+              }}
               statusHukum={statusHukum}
-              setStatusHukum={setStatusHukum}
+              setStatusHukum={(val) => {
+                setStatusHukum(val);
+                saveFormDraftToStorage({ statusHukum: val });
+              }}
               arabicText={arabicText}
-              setArabicText={setArabicText}
+              setArabicText={(val) => {
+                setArabicText(val);
+                saveFormDraftToStorage({ arabicText: val });
+              }}
               translation={translation}
-              setTranslation={setTranslation}
+              setTranslation={(val) => {
+                setTranslation(val);
+                saveFormDraftToStorage({ translation: val });
+              }}
               handleAddMubahhisCitation={handleAddMubahhisCitation}
               handleRemoveMubahhisCitation={handleRemoveMubahhisCitation}
               handleSaveMubahhisDraft={handleSaveMubahhisDraft}
@@ -1434,10 +1602,13 @@ export default function BahtsulMasail({
           {/* 2. MUHARRIR PANEL */}
           {activeRole === "Muharrir" && (
             <MuharrirPanel
-              currentQ={currentQ}
+              currentQ={displayCurrentQ || currentQ}
               isLocked={isLocked}
               natijahText={natijahText}
-              setNatijahText={setNatijahText}
+              setNatijahText={(val) => {
+                setNatijahText(val);
+                saveNatijahDraftToStorage(val, mushohihNote);
+              }}
               handleSetorNatijah={handleSetorNatijah}
               handleSaveEvaluationNote={handleSaveEvaluationNote}
               handleTogglePrimaryReference={handleTogglePrimaryReference}
@@ -1446,21 +1617,45 @@ export default function BahtsulMasail({
               setMubahhisGroup={setMubahhisGroup}
               activeGroupResp={activeGroupResp}
               responseText={responseText}
-              setResponseText={setResponseText}
+              setResponseText={(val) => {
+                setResponseText(val);
+                saveFormDraftToStorage({ responseText: val });
+              }}
               kitabName={kitabName}
-              setKitabName={setKitabName}
+              setKitabName={(val) => {
+                setKitabName(val);
+                saveFormDraftToStorage({ kitabName: val });
+              }}
               juzKe={juzKe}
-              setJuzKe={setJuzKe}
+              setJuzKe={(val) => {
+                setJuzKe(val);
+                saveFormDraftToStorage({ juzKe: val });
+              }}
               halamanBerapa={halamanBerapa}
-              setHalamanBerapa={setHalamanBerapa}
+              setHalamanBerapa={(val) => {
+                setHalamanBerapa(val);
+                saveFormDraftToStorage({ halamanBerapa: val });
+              }}
               karanganSiapa={karanganSiapa}
-              setKaranganSiapa={setKaranganSiapa}
+              setKaranganSiapa={(val) => {
+                setKaranganSiapa(val);
+                saveFormDraftToStorage({ karanganSiapa: val });
+              }}
               statusHukum={statusHukum}
-              setStatusHukum={setStatusHukum}
+              setStatusHukum={(val) => {
+                setStatusHukum(val);
+                saveFormDraftToStorage({ statusHukum: val });
+              }}
               arabicText={arabicText}
-              setArabicText={setArabicText}
+              setArabicText={(val) => {
+                setArabicText(val);
+                saveFormDraftToStorage({ arabicText: val });
+              }}
               translation={translation}
-              setTranslation={setTranslation}
+              setTranslation={(val) => {
+                setTranslation(val);
+                saveFormDraftToStorage({ translation: val });
+              }}
               handleAddMubahhisCitation={handleAddMubahhisCitation}
               handleRemoveMubahhisCitation={handleRemoveMubahhisCitation}
               handleSaveMubahhisDraft={handleSaveMubahhisDraft}
@@ -1469,6 +1664,7 @@ export default function BahtsulMasail({
               mubahhisEditingCitId={mubahhisEditingCitId}
               handleStartEditMubahhisCitation={handleStartEditMubahhisCitation}
               handleCancelEditMubahhisCitation={handleCancelEditMubahhisCitation}
+              userId={userId}
             />
           )}
 
@@ -1496,6 +1692,7 @@ export default function BahtsulMasail({
               setEditTranslation={setEditTranslation}
               handleSaveInlineCitation={handleSaveInlineCitation}
               handleMushohihDeleteCitation={handleMushohihDeleteCitation}
+              handleMushohihToggleExcludeCitation={handleMushohihToggleExcludeCitation}
               newCitGroupId={newCitGroupId}
               setNewCitGroupId={setNewCitGroupId}
               newCitKitab={newCitKitab}
@@ -1506,9 +1703,15 @@ export default function BahtsulMasail({
               setNewCitTranslation={setNewCitTranslation}
               handleMushohihAddCitation={handleMushohihAddCitation}
               natijahText={natijahText}
-              setNatijahText={setNatijahText}
+              setNatijahText={(val) => {
+                setNatijahText(val);
+                saveNatijahDraftToStorage(val, mushohihNote);
+              }}
               mushohihNote={mushohihNote}
-              setMushohihNote={setMushohihNote}
+              setMushohihNote={(val) => {
+                setMushohihNote(val);
+                saveNatijahDraftToStorage(natijahText, val);
+              }}
               handleKetukPalu={handleKetukPalu}
               gavelStruck={gavelStruck}
               hideSubTabs={!!forcedSubTab}

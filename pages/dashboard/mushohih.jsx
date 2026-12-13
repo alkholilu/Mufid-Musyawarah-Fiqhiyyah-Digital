@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import Head from 'next/head';
 import { supabase } from '../../src/config/supabaseClient';
+import { getClientSessionId, clearClientSessionId, getDashboardPathForRole } from '../../src/utils/clientSession';
 import Sidebar from '../../components/Sidebar';
 import BahtsulMasail from '../../components/BahtsulMasail';
 import ArsipDigital from '../../components/ArsipDigital';
@@ -12,7 +13,7 @@ function LoadingScreen() {
     <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-amber-50 via-white to-emerald-50">
       <div className="text-center">
         <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-amber-100">
-          <Loader2 className="h-8 w-8 animate-spin text-amber-750" />
+          <Loader2 className="h-8 w-8 animate-spin text-amber-700" />
         </div>
         <p className="mt-4 text-sm font-bold text-slate-800">Memuat Dashboard Mushohih...</p>
       </div>
@@ -117,8 +118,9 @@ export default function MushohihDashboard() {
         if (!res.ok) throw new Error('Profile fetch failed');
         const data = await res.json();
 
-        if (data.roles?.nama_role !== 'Mushohih') {
-          window.location.href = '/Login';
+        const roleName = data.roles?.nama_role;
+        if (roleName !== 'Mushohih') {
+          window.location.href = getDashboardPathForRole(roleName);
           return;
         }
         if (isMounted) setProfile(data);
@@ -127,24 +129,25 @@ export default function MushohihDashboard() {
           fetchMasalah(),
           fetchAllJawaban()
         ]);
+        if (isMounted) setLoading(false);
       } catch (err) {
         console.error('Auth error:', err);
         window.location.href = '/Login';
-      } finally {
-        if (isMounted) setLoading(false);
       }
     };
 
     checkAuth();
 
     const { data: authListener } = supabase.auth.onAuthStateChange((event, currentSession) => {
+      if (!isMounted) return;
       if (event === 'SIGNED_OUT' || (!currentSession && event !== 'INITIAL_SESSION')) {
-        if (isMounted) {
-          setSession(null);
-          setProfile(null);
-          setLoading(false);
-          window.location.href = '/Login';
-        }
+        clearClientSessionId();
+        setSession(null);
+        setProfile(null);
+        setLoading(false);
+        window.location.href = '/Login';
+      } else if (currentSession && (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN')) {
+        setSession(currentSession);
       }
     });
 
@@ -170,7 +173,7 @@ export default function MushohihDashboard() {
           },
           body: JSON.stringify({
             action: 'heartbeat',
-            session_id: session.access_token,
+            session_id: getClientSessionId(session.access_token),
           }),
         });
 
@@ -179,6 +182,7 @@ export default function MushohihDashboard() {
           console.warn('Heartbeat check failed:', err.error);
           if (res.status === 401 || res.status === 409) {
             alert('Sesi Anda telah diakhiri atau akun di-login dari perangkat lain.');
+            clearClientSessionId();
             await supabase.auth.signOut();
             window.location.href = '/Login';
           }
@@ -203,37 +207,32 @@ export default function MushohihDashboard() {
         },
         body: JSON.stringify({
           action: 'release',
-          session_id: session.access_token,
+          session_id: getClientSessionId(session.access_token),
         }),
       }).catch(() => {});
     }
+    clearClientSessionId();
     await supabase.auth.signOut();
     window.location.href = '/Login';
   };
 
   // Realtime subscriptions
   useEffect(() => {
-    if (!session) return;
-
-    // Fetch initial data
-    fetchMasalah();
-    fetchAllJawaban();
+    if (!session?.user?.id) return;
 
     const channel = supabase
       .channel('live-natijah-sync')
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'masalah_sidang' },
-        (payload) => {
-          console.log('Realtime change in masalah_sidang table:', payload);
+        () => {
           fetchMasalah();
         }
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'jawaban' },
-        (payload) => {
-          console.log('Realtime change in jawaban table:', payload);
+        () => {
           fetchAllJawaban();
         }
       )
@@ -242,7 +241,7 @@ export default function MushohihDashboard() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [session]);
+  }, [session?.user?.id, fetchMasalah, fetchAllJawaban]);
 
   // Log Audit Helper
   const logAudit = async (action, desc, jawabanId = null) => {
@@ -259,6 +258,10 @@ export default function MushohihDashboard() {
     } catch (err) {
       console.error('Audit log error:', err);
     }
+  };
+
+  const handleBahtsulAuditLog = (_operator, action, detail) => {
+    return logAudit(action, detail);
   };
 
   // Map database data to Question structures
@@ -309,7 +312,7 @@ export default function MushohihDashboard() {
             })(),
             text: j.argumen_indo || '',
             citations: finalCitations,
-            status: m.status_sidang === 'Selesai' ? 'Disahkan' : (j.status || 'Draft'),
+            status: m.status_sidang === 'Selesai' || m.status_sidang === 'Disahkan' ? 'Disahkan' : (j.status || 'Draft'),
             isReferensiUtama: j.referensi_terpilih || false,
             evaluationNote: j.catatan_analisis_perumus || ''
           };
@@ -345,18 +348,27 @@ export default function MushohihDashboard() {
       // 1. Check if status changed to 'Disahkan' (Ketuk Palu)
       if (nextQ.status !== prevQ.status) {
         try {
-          // Update masalah status
+          // Update masalah status (and final_fatwa if supported by schema)
+          const fatwaToSave = nextQ.finalFatwa || prevQ.finalFatwa || '';
           const { error: statusError } = await supabase
             .from('masalah_sidang')
             .update({
-              status_sidang: nextQ.status
+              status_sidang: nextQ.status,
+              final_fatwa: fatwaToSave
             })
             .eq('id', nextQ.id);
 
-          if (statusError) throw statusError;
+          if (statusError) {
+            const { error: fallbackError } = await supabase
+              .from('masalah_sidang')
+              .update({
+                status_sidang: nextQ.status
+              })
+              .eq('id', nextQ.id);
+            if (fallbackError) throw fallbackError;
+          }
 
           // Update Natijah and status in jawaban table
-          const fatwaToSave = nextQ.finalFatwa || prevQ.finalFatwa || '';
           const { data: existingJawaban } = await supabase
             .from('jawaban')
             .select('id')
@@ -440,21 +452,26 @@ export default function MushohihDashboard() {
 
       // 2. Check changes in group responses
       if (nextQ.responses && prevQ.responses) {
+        const isRealDbId = (id) => {
+          if (!id) return false;
+          const str = String(id);
+          return !str.startsWith('gp-') && !str.startsWith('g-resp-') && !str.startsWith('cit-') && str !== 'g-perumus';
+        };
+
         for (const nextResp of nextQ.responses) {
           const prevResp = prevQ.responses.find(r => r.groupId === nextResp.groupId);
           if (!prevResp) continue;
+          if (!isRealDbId(nextResp.groupId)) continue;
 
           // Check if toggled Primary Reference
           if (nextResp.isReferensiUtama !== prevResp.isReferensiUtama) {
             try {
               if (nextResp.isReferensiUtama) {
-                // Reset all other responses for this masalah
                 await supabase
                   .from('jawaban')
                   .update({ referensi_terpilih: false })
                   .eq('masalah_id', nextQ.id);
 
-                // Set this response as primary
                 const { error } = await supabase
                   .from('jawaban')
                   .update({ referensi_terpilih: true })
@@ -487,6 +504,7 @@ export default function MushohihDashboard() {
 
               if (error) throw error;
               await logAudit('CHANGE_STATUS_JAWABAN_MUSHOHIH', `Mengubah status jawaban ${nextResp.groupName} menjadi ${nextResp.status}`);
+              showToast(`Status jawaban ${nextResp.groupName} diubah menjadi ${nextResp.status}.`, 'success');
               fetchAllJawaban();
             } catch (err) {
               showToast(err.message, 'error');
@@ -505,6 +523,7 @@ export default function MushohihDashboard() {
 
               if (error) throw error;
               await logAudit('KOREKSI_JAWABAN_MUSHOHIH', `Mengoreksi redaksi jawaban kelompok ${nextResp.groupName}`);
+              showToast(`Koreksi redaksi jawaban ${nextResp.groupName} berhasil disimpan.`, 'success');
               fetchAllJawaban();
             } catch (err) {
               showToast(err.message, 'error');
@@ -534,6 +553,7 @@ export default function MushohihDashboard() {
 
               if (error) throw error;
               await logAudit('KOREKSI_RUJUKAN_MUSHOHIH', `Mengubah rujukan/visibilitas kitab kuning kelompok ${nextResp.groupName}`);
+              showToast(`Perubahan rujukan kitab ${nextResp.groupName} berhasil disimpan.`, 'success');
               fetchAllJawaban();
             } catch (err) {
               showToast(err.message, 'error');
@@ -632,18 +652,20 @@ export default function MushohihDashboard() {
               </div>
             )}
 
-            {activeTab !== 'arsip' ? (
+            <div className={activeTab !== 'arsip' ? 'block' : 'hidden'}>
               <BahtsulMasail
                 questions={mappedQuestions}
                 setQuestions={handleSetQuestions}
-                addAuditLog={logAudit}
+                addAuditLog={handleBahtsulAuditLog}
                 isAdminOverride={false}
                 activeGroup="Hakim Agung / Penyelia"
                 userRole="Mushohih"
                 userGroup="Hakim Agung / Penyelia"
                 forcedSubTab={forcedSubTab}
+                userId={profile.id}
               />
-            ) : (
+            </div>
+            {activeTab === 'arsip' && (
               <ArsipDigital
                 questions={mappedQuestions}
                 userRole="Mushohih"

@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import Head from 'next/head';
 import { supabase } from '../../src/config/supabaseClient';
+import { getClientSessionId, clearClientSessionId, getDashboardPathForRole } from '../../src/utils/clientSession';
 import Sidebar from '../../components/Sidebar';
 import BahtsulMasail from '../../components/BahtsulMasail';
 import ArsipDigital from '../../components/ArsipDigital';
@@ -117,8 +118,9 @@ export default function MuharrirDashboard() {
         if (!res.ok) throw new Error('Profile fetch failed');
         const data = await res.json();
 
-        if (data.roles?.nama_role !== 'Muharrir') {
-          window.location.href = '/Login';
+        const roleName = data.roles?.nama_role;
+        if (roleName !== 'Muharrir') {
+          window.location.href = getDashboardPathForRole(roleName);
           return;
         }
         if (isMounted) setProfile(data);
@@ -127,24 +129,25 @@ export default function MuharrirDashboard() {
           fetchMasalah(),
           fetchAllJawaban()
         ]);
+        if (isMounted) setLoading(false);
       } catch (err) {
         console.error('Auth error:', err);
         window.location.href = '/Login';
-      } finally {
-        if (isMounted) setLoading(false);
       }
     };
 
     checkAuth();
 
     const { data: authListener } = supabase.auth.onAuthStateChange((event, currentSession) => {
+      if (!isMounted) return;
       if (event === 'SIGNED_OUT' || (!currentSession && event !== 'INITIAL_SESSION')) {
-        if (isMounted) {
-          setSession(null);
-          setProfile(null);
-          setLoading(false);
-          window.location.href = '/Login';
-        }
+        clearClientSessionId();
+        setSession(null);
+        setProfile(null);
+        setLoading(false);
+        window.location.href = '/Login';
+      } else if (currentSession && (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN')) {
+        setSession(currentSession);
       }
     });
 
@@ -170,7 +173,7 @@ export default function MuharrirDashboard() {
           },
           body: JSON.stringify({
             action: 'heartbeat',
-            session_id: session.access_token,
+            session_id: getClientSessionId(session.access_token),
           }),
         });
 
@@ -179,6 +182,7 @@ export default function MuharrirDashboard() {
           console.warn('Heartbeat check failed:', err.error);
           if (res.status === 401 || res.status === 409) {
             alert('Sesi Anda telah diakhiri atau akun di-login dari perangkat lain.');
+            clearClientSessionId();
             await supabase.auth.signOut();
             window.location.href = '/Login';
           }
@@ -203,17 +207,18 @@ export default function MuharrirDashboard() {
         },
         body: JSON.stringify({
           action: 'release',
-          session_id: session.access_token,
+          session_id: getClientSessionId(session.access_token),
         }),
       }).catch(() => {});
     }
+    clearClientSessionId();
     await supabase.auth.signOut();
     window.location.href = '/Login';
   };
 
   // Realtime subscriptions
   useEffect(() => {
-    if (!session) return;
+    if (!session?.user?.id) return;
 
     const channel = supabase
       .channel('muharrir-realtime')
@@ -228,7 +233,7 @@ export default function MuharrirDashboard() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [session]);
+  }, [session?.user?.id, fetchMasalah, fetchAllJawaban]);
 
   // Log Audit Helper
   const logAudit = async (action, desc, jawabanId = null) => {
@@ -245,6 +250,10 @@ export default function MuharrirDashboard() {
     } catch (err) {
       console.error('Audit log error:', err);
     }
+  };
+
+  const handleBahtsulAuditLog = (_operator, action, detail) => {
+    return logAudit(action, detail);
   };
 
   // Map database data to Question structures
@@ -295,7 +304,7 @@ export default function MuharrirDashboard() {
             })(),
             text: j.argumen_indo || '',
             citations: finalCitations,
-            status: m.status_sidang === 'Selesai' ? 'Disahkan' : (j.status || 'Draft'),
+            status: m.status_sidang === 'Selesai' || m.status_sidang === 'Disahkan' ? 'Disahkan' : (j.status || 'Draft'),
             isReferensiUtama: j.referensi_terpilih || false,
             evaluationNote: j.catatan_analisis_perumus || ''
           };
@@ -546,24 +555,51 @@ export default function MuharrirDashboard() {
             ) {
               try {
                 const nextCit = nextResp.citations?.[0] || { kitab: '', arabicText: '', translation: '', excludedFromPdf: false };
-                const { error } = await supabase
-                  .from('jawaban')
-                  .update({
-                    nama_kitab: nextCit.namaKitab || nextCit.kitab || '',
-                    juz_ke: nextCit.juzKe || '',
-                    halaman_berapa: nextCit.halamanBerapa || '',
-                    karangan_siapa: nextCit.karanganSiapa || '',
-                    status_hukum: nextCit.statusHukum || 'Boleh',
-                    dalil_arab: nextCit.arabicText || '',
-                    terjemahan_indo: nextCit.translation || '',
-                    argumen_indo: nextResp.text || '',
-                    citations_json: nextResp.citations || [],
-                    updated_at: new Date().toISOString()
-                  })
-                  .eq('id', nextResp.groupId);
+                const perumusPayload = {
+                  nama_kitab: nextCit.namaKitab || nextCit.kitab || '',
+                  juz_ke: nextCit.juzKe || '',
+                  halaman_berapa: nextCit.halamanBerapa || '',
+                  karangan_siapa: nextCit.karanganSiapa || '',
+                  status_hukum: nextCit.statusHukum || 'Boleh',
+                  dalil_arab: nextCit.arabicText || '',
+                  terjemahan_indo: nextCit.translation || '',
+                  argumen_indo: nextResp.text || '',
+                  citations_json: nextResp.citations || [],
+                  updated_at: new Date().toISOString()
+                };
 
-                if (error) throw error;
+                let targetId = isRealDbId(nextResp.groupId) ? nextResp.groupId : null;
+                if (!targetId) {
+                  const { data: existingPerumus } = await supabase
+                    .from('jawaban')
+                    .select('id')
+                    .eq('masalah_id', nextQ.id)
+                    .is('kelompok_id', null)
+                    .maybeSingle();
+                  targetId = existingPerumus?.id || null;
+                }
+
+                if (targetId) {
+                  const { error } = await supabase
+                    .from('jawaban')
+                    .update(perumusPayload)
+                    .eq('id', targetId);
+                  if (error) throw error;
+                } else {
+                  const { error } = await supabase
+                    .from('jawaban')
+                    .insert({
+                      masalah_id: nextQ.id,
+                      kelompok_id: null,
+                      referensi_terpilih: false,
+                      status: nextResp.status || 'Draft',
+                      ...perumusPayload
+                    });
+                  if (error) throw error;
+                }
+
                 await logAudit('UPDATE_JAWABAN_PERUMUS', `Mengubah draf jawaban Tim Perumus untuk masalah ${nextQ.title}`);
+                showToast('Draf jawaban Tim Perumus berhasil disimpan.', 'success');
                 fetchAllJawaban();
               } catch (err) {
                 showToast(err.message, 'error');
@@ -662,18 +698,20 @@ export default function MuharrirDashboard() {
               </div>
             )}
 
-            {activeTab !== 'arsip' ? (
+            <div className={activeTab !== 'arsip' ? 'block' : 'hidden'}>
               <BahtsulMasail
                 questions={mappedQuestions}
                 setQuestions={handleSetQuestions}
-                addAuditLog={logAudit}
+                addAuditLog={handleBahtsulAuditLog}
                 isAdminOverride={false}
                 activeGroup="Tim Perumus"
                 userRole="Muharrir"
                 userGroup="Tim Perumus"
                 forcedSubTab={forcedSubTab}
+                userId={profile.id}
               />
-            ) : (
+            </div>
+            {activeTab === 'arsip' && (
               <ArsipDigital
                 questions={mappedQuestions}
                 userRole="Muharrir"

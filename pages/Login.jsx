@@ -2,6 +2,7 @@ import { useState } from 'react';
 import Head from 'next/head';
 import { UserRound, LockKeyhole, Eye, EyeOff } from 'lucide-react';
 import { supabase } from '../src/config/supabaseClient';
+import { createClientSessionId, getDashboardPathForRole } from '../src/utils/clientSession';
 
 export default function Login() {
   const [identity, setIdentity] = useState('');
@@ -38,6 +39,7 @@ export default function Login() {
 
       // 2. Periksa keamanan single session (Cek apakah akun sedang aktif di perangkat lain)
       const session = data.session;
+      const clientSessionId = createClientSessionId();
       const claimRes = await fetch('/api/auth-session', {
         method: 'POST',
         headers: {
@@ -46,7 +48,7 @@ export default function Login() {
         },
         body: JSON.stringify({
           action: 'check_and_claim',
-          session_id: session.access_token,
+          session_id: clientSessionId,
         }),
       });
 
@@ -74,16 +76,7 @@ export default function Login() {
       // 3. Redirect berdasarkan role
       setSuccessMsg('Login berhasil! Mengalihkan ke dashboard...');
 
-      let dashboardPath = '/Beranda'; // fallback
-      if (roleName === 'Admin') {
-        dashboardPath = '/dashboard/admin';
-      } else if (roleName === 'Mubahhisin') {
-        dashboardPath = '/dashboard/mubahhitsin';
-      } else if (roleName === 'Muharrir') {
-        dashboardPath = '/dashboard/muharrir';
-      } else if (roleName === 'Mushohih') {
-        dashboardPath = '/dashboard/mushohih';
-      }
+      const dashboardPath = getDashboardPathForRole(roleName);
 
       if (typeof window !== 'undefined') {
         window.location.href = dashboardPath;

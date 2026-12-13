@@ -43,8 +43,11 @@ export default async function handler(req, res) {
       return res.status(404).json({ error: 'Profil pengguna tidak ditemukan di database.' });
     }
 
-    // 3. Return the profile data
-    return res.status(200).json(profile);
+    // 3. Return the profile data (including auth email)
+    return res.status(200).json({
+      ...profile,
+      email: user.email || '',
+    });
 
   } catch (err) {
     console.error("[getProfile] Error:", err);

@@ -55,27 +55,56 @@ interface MuharrirPanelProps {
   mubahhisEditingCitId?: string | null;
   handleStartEditMubahhisCitation?: (citId: string, kitab: string, arabic: string, trans: string) => void;
   handleCancelEditMubahhisCitation?: () => void;
+  userId?: string;
 }
 
 /* ───────────── SUB-COMPONENT FOR CATATAN EVALUASI (DEBOUNCE 1000ms & SAVE BUTTON) ───────────── */
 interface EvaluationNoteBoxProps {
+  questionId: string | number;
+  userId?: string;
   groupName: string;
   initialNote: string;
   onSave: (groupName: string, note: string) => Promise<void> | void;
 }
 
-function EvaluationNoteBox({ groupName, initialNote, onSave }: EvaluationNoteBoxProps) {
-  const [note, setNote] = useState(initialNote || "");
-  const [isSaving, setIsSaving] = useState(false);
-  const [isSaved, setIsSaved] = useState(false);
+function EvaluationNoteBox({ questionId, userId, groupName, initialNote, onSave }: EvaluationNoteBoxProps) {
+  const storageKey = `mufid_eval_note_${userId || "anon"}_${questionId}_${groupName}`;
   const isDirty = useRef(false);
 
-  // Synchronize when initialNote changes from DB updates
-  useEffect(() => {
-    if (!isDirty.current) {
-      setNote(initialNote || "");
+  const [note, setNote] = useState(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const saved = window.localStorage.getItem(storageKey);
+        if (saved !== null) {
+          isDirty.current = true;
+          return saved;
+        }
+      } catch {
+        // Ignore storage errors
+      }
     }
-  }, [initialNote]);
+    return initialNote || "";
+  });
+  const [isSaving, setIsSaving] = useState(false);
+  const [isSaved, setIsSaved] = useState(false);
+
+  // Synchronize when questionId or initialNote changes from DB updates (unless dirty)
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const saved = window.localStorage.getItem(storageKey);
+        if (saved !== null) {
+          isDirty.current = true;
+          setNote(saved);
+          return;
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    isDirty.current = false;
+    setNote(initialNote || "");
+  }, [storageKey, initialNote]);
 
   // Debounce 1000ms: Only trigger Supabase save after user stops typing for 1000ms
   useEffect(() => {
@@ -85,6 +114,9 @@ function EvaluationNoteBox({ groupName, initialNote, onSave }: EvaluationNoteBox
       setIsSaving(true);
       try {
         await onSave(groupName, note);
+        if (typeof window !== "undefined") {
+          try { window.localStorage.removeItem(storageKey); } catch {}
+        }
         setIsSaved(true);
         isDirty.current = false;
         setTimeout(() => setIsSaved(false), 2000);
@@ -96,12 +128,15 @@ function EvaluationNoteBox({ groupName, initialNote, onSave }: EvaluationNoteBox
     }, 1000);
 
     return () => clearTimeout(timer);
-  }, [note, groupName, onSave]);
+  }, [note, groupName, onSave, storageKey]);
 
   const handleManualSave = async () => {
     setIsSaving(true);
     try {
       await onSave(groupName, note);
+      if (typeof window !== "undefined") {
+        try { window.localStorage.removeItem(storageKey); } catch {}
+      }
       setIsSaved(true);
       isDirty.current = false;
       setTimeout(() => setIsSaved(false), 2000);
@@ -135,8 +170,12 @@ function EvaluationNoteBox({ groupName, initialNote, onSave }: EvaluationNoteBox
           placeholder="Ketik instruksi koreksi/pelurusan bagi kelompok..."
           value={note}
           onChange={(e) => {
-            setNote(e.target.value);
+            const val = e.target.value;
+            setNote(val);
             isDirty.current = true;
+            if (typeof window !== "undefined") {
+              try { window.localStorage.setItem(storageKey, val); } catch {}
+            }
           }}
           className="flex-1 text-sm sm:text-base bg-white border border-slate-300 rounded-xl p-4 text-slate-800 focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/20 font-normal leading-relaxed resize-y shadow-inner"
         />
@@ -192,7 +231,8 @@ export function MuharrirPanel({
   activeSubTab,
   mubahhisEditingCitId,
   handleStartEditMubahhisCitation,
-  handleCancelEditMubahhisCitation
+  handleCancelEditMubahhisCitation,
+  userId
 }: MuharrirPanelProps) {
   const [revisingGroups, setRevisingGroups] = useState<Record<string, boolean>>({});
 
@@ -316,6 +356,8 @@ export function MuharrirPanel({
                     {/* Component Catatan Pelurusan Diskusi */}
                     <div className="border-t border-slate-150 pt-5">
                       <EvaluationNoteBox
+                        questionId={currentQ.id}
+                        userId={userId}
                         groupName={resp.groupName}
                         initialNote={resp.evaluationNote || ""}
                         onSave={handleSaveEvaluationNote}
@@ -536,7 +578,7 @@ export function MuharrirPanel({
                     placeholder="Contoh: 2"
                     value={juzKe}
                     onChange={(e) => setJuzKe(e.target.value)}
-                    className="w-full text-sm border border-slate-350 rounded-xl px-4 py-2.5 bg-white text-slate-955 font-semibold focus:ring-1 focus:ring-emerald-500 focus:outline-none focus:border-emerald-500 shadow-sm"
+                    className="w-full text-sm border border-slate-350 rounded-xl px-4 py-2.5 bg-white text-slate-950 font-semibold focus:ring-1 focus:ring-emerald-500 focus:outline-none focus:border-emerald-500 shadow-sm"
                     required
                   />
                 </div>
@@ -549,7 +591,7 @@ export function MuharrirPanel({
                     placeholder="Contoh: 142"
                     value={halamanBerapa}
                     onChange={(e) => setHalamanBerapa(e.target.value)}
-                    className="w-full text-sm border border-slate-350 rounded-xl px-4 py-2.5 bg-white text-slate-955 font-semibold focus:ring-1 focus:ring-emerald-500 focus:outline-none focus:border-emerald-500 shadow-sm"
+                    className="w-full text-sm border border-slate-350 rounded-xl px-4 py-2.5 bg-white text-slate-950 font-semibold focus:ring-1 focus:ring-emerald-500 focus:outline-none focus:border-emerald-500 shadow-sm"
                     required
                   />
                 </div>
@@ -562,7 +604,7 @@ export function MuharrirPanel({
                     placeholder="Contoh: Ibnu Qasim"
                     value={karanganSiapa}
                     onChange={(e) => setKaranganSiapa(e.target.value)}
-                    className="w-full text-sm border border-slate-350 rounded-xl px-4 py-2.5 bg-white text-slate-955 font-semibold focus:ring-1 focus:ring-emerald-500 focus:outline-none focus:border-emerald-500 shadow-sm"
+                    className="w-full text-sm border border-slate-350 rounded-xl px-4 py-2.5 bg-white text-slate-950 font-semibold focus:ring-1 focus:ring-emerald-500 focus:outline-none focus:border-emerald-500 shadow-sm"
                     required
                   />
                 </div>
@@ -592,7 +634,7 @@ export function MuharrirPanel({
                     placeholder="Ketik substansi terjemah kalimat..."
                     value={translation}
                     onChange={(e) => setTranslation(e.target.value)}
-                    className="w-full text-sm sm:text-base border border-slate-350 rounded-xl px-4 py-2.5 bg-white text-slate-955 font-normal leading-relaxed focus:ring-1 focus:ring-emerald-500 focus:outline-none focus:border-emerald-500 resize-y shadow-sm"
+                    className="w-full text-sm sm:text-base border border-slate-350 rounded-xl px-4 py-2.5 bg-white text-slate-950 font-normal leading-relaxed focus:ring-1 focus:ring-emerald-500 focus:outline-none focus:border-emerald-500 resize-y shadow-sm"
                   />
                 </div>
               </div>

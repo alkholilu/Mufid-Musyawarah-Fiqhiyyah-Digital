@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import Head from 'next/head';
 import { supabase } from '../../src/config/supabaseClient';
+import { getClientSessionId, clearClientSessionId, getDashboardPathForRole } from '../../src/utils/clientSession';
 import Sidebar from '../../components/Sidebar';
 import BahtsulMasail from '../../components/BahtsulMasail';
 import ArsipDigital from '../../components/ArsipDigital';
@@ -75,34 +76,32 @@ export default function MubahhitsinDashboard() {
   useEffect(() => {
     let isMounted = true;
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, currentSession) => {
-      if (!isMounted) return;
-
-      if (!currentSession) {
-        setLoading(false);
-        window.location.href = '/Login';
-        return;
-      }
-
-      setSession(currentSession);
-
+    const initAuth = async () => {
       try {
-        // Fetch profile via API
+        const { data: { session: currentSession } } = await supabase.auth.getSession();
+        if (!currentSession) {
+          if (isMounted) setLoading(false);
+          window.location.href = '/Login';
+          return;
+        }
+
+        if (isMounted) setSession(currentSession);
+
         const res = await fetch('/api/getProfile', {
           headers: { Authorization: `Bearer ${currentSession.access_token}` },
         });
         if (!res.ok) throw new Error('Profile fetch failed');
         const data = await res.json();
 
-        if (data.roles?.nama_role !== 'Mubahhisin') {
-          window.location.href = '/Login';
+        const roleName = data.roles?.nama_role;
+        if (roleName !== 'Mubahhisin') {
+          window.location.href = getDashboardPathForRole(roleName);
           return;
         }
 
         let currentKelompok = data.kelompok;
         let kelompokId = data.kelompok_id;
 
-        // Fetch kelompok details separately using maybeSingle()
         try {
           const { data: fullProfile, error: fpError } = await supabase
             .from('profiles')
@@ -129,7 +128,6 @@ export default function MubahhitsinDashboard() {
           setKelompok(currentKelompok);
         }
 
-        // Fetch initial masalah list
         const { data: masalahData, error: mError } = await supabase
           .from('masalah_sidang')
           .select('*')
@@ -151,12 +149,26 @@ export default function MubahhitsinDashboard() {
             });
             setJawabanMap(map);
           }
+          setLoading(false);
         }
       } catch (err) {
         console.error('Error during auth check:', err);
         window.location.href = '/Login';
-      } finally {
-        if (isMounted) setLoading(false);
+      }
+    };
+
+    initAuth();
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, currentSession) => {
+      if (!isMounted) return;
+      if (event === 'SIGNED_OUT' || (!currentSession && event !== 'INITIAL_SESSION')) {
+        clearClientSessionId();
+        setSession(null);
+        setProfile(null);
+        setLoading(false);
+        window.location.href = '/Login';
+      } else if (currentSession && (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN')) {
+        setSession(currentSession);
       }
     });
 
@@ -180,7 +192,7 @@ export default function MubahhitsinDashboard() {
           },
           body: JSON.stringify({
             action: 'heartbeat',
-            session_id: session.access_token,
+            session_id: getClientSessionId(session.access_token),
           }),
         });
 
@@ -189,6 +201,7 @@ export default function MubahhitsinDashboard() {
           console.warn('Heartbeat check failed:', err.error);
           if (res.status === 401 || res.status === 409) {
             alert('Sesi Anda telah diakhiri atau akun di-login dari perangkat lain.');
+            clearClientSessionId();
             await supabase.auth.signOut();
             window.location.href = '/Login';
           }
@@ -298,6 +311,10 @@ export default function MubahhitsinDashboard() {
     }
   };
 
+  const handleBahtsulAuditLog = (_operator, action, detail) => {
+    return logAudit(action, detail);
+  };
+
   /* ── Logout ── */
   const handleLogout = async () => {
     if (session?.access_token) {
@@ -309,10 +326,11 @@ export default function MubahhitsinDashboard() {
         },
         body: JSON.stringify({
           action: 'release',
-          session_id: session.access_token,
+          session_id: getClientSessionId(session.access_token),
         }),
       }).catch(() => {});
     }
+    clearClientSessionId();
     await supabase.auth.signOut();
     window.location.href = '/Login';
   };
@@ -493,7 +511,7 @@ export default function MubahhitsinDashboard() {
             await logAudit('INSERT_JAWABAN', `Membuat draf jawaban kelompok baru untuk masalah ${nextQ.title}`);
           }
           
-          await fetchJawabanKelompok();
+          await fetchAllJawaban();
 
           showToast(
             nextStatus === 'Disetor'
@@ -582,17 +600,18 @@ export default function MubahhitsinDashboard() {
               </div>
             )}
 
-            {activeTab === 'bahtsul' && (
+            <div className={activeTab === 'bahtsul' ? 'block' : 'hidden'}>
               <BahtsulMasail
                 questions={mappedQuestions}
                 setQuestions={handleSetQuestions}
-                addAuditLog={logAudit}
+                addAuditLog={handleBahtsulAuditLog}
                 isAdminOverride={false}
                 activeGroup={mubahhisGroupName}
                 userRole="Mubahhisin"
                 userGroup={mubahhisGroupName}
+                userId={profile.id}
               />
-            )}
+            </div>
 
             {activeTab === 'arsip' && (
               <ArsipDigital

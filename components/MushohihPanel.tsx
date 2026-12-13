@@ -25,6 +25,7 @@ interface MushohihPanelProps {
   setEditTranslation: (text: string) => void;
   handleSaveInlineCitation: (groupId: string) => void;
   handleMushohihDeleteCitation: (groupId: string, citId: string) => void;
+  handleMushohihToggleExcludeCitation: (groupId: string, citId: string) => void;
   newCitGroupId: string;
   setNewCitGroupId: (id: string) => void;
   newCitKitab: string;
@@ -65,6 +66,7 @@ export default function MushohihPanel({
   setEditTranslation,
   handleSaveInlineCitation,
   handleMushohihDeleteCitation,
+  handleMushohihToggleExcludeCitation,
   newCitGroupId,
   setNewCitGroupId,
   newCitKitab,
@@ -92,7 +94,11 @@ export default function MushohihPanel({
   const [naskahFinalPalu, setNaskahFinalPalu] = useState(natijahText || currentQ.finalFatwa || "");
   const [showKetukCitEditor, setShowKetukCitEditor] = useState(true);
 
-  // Synchronize draftNatijah if natijahText or currentQ changes externally
+  // Synchronize draftNatijah when question changes or natijahText updates externally
+  useEffect(() => {
+    isDirtyNatijah.current = false;
+  }, [currentQ.id]);
+
   useEffect(() => {
     if (!isDirtyNatijah.current) {
       const initial = natijahText || currentQ.finalFatwa || "";
@@ -848,7 +854,7 @@ export default function MushohihPanel({
                                           </button>
                                           <button
                                             type="button"
-                                            onClick={() => handleMushohihDeleteCitation(targetGroupId, cit.id)}
+                                            onClick={() => handleMushohihToggleExcludeCitation(targetGroupId, cit.id)}
                                             className={`text-xs font-bold flex items-center gap-1.5 transition-colors ${
                                               cit.excludedFromPdf 
                                                 ? "text-emerald-700 hover:text-emerald-900" 
